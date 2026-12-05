@@ -1,10 +1,29 @@
+<div align="center">
+
 # SIRCA-RAG
 
 **Hybrid Corrective RAG for grounded question answering on Peruvian medicinal plants**
 
+[![Paper](https://img.shields.io/badge/paper-WAIMLAp_2026-B31B1B)](#how-to-cite)
+[![Springer](https://img.shields.io/badge/Springer-ACSAR_series-1F6FB5)](#how-to-cite)
+[![Release](https://img.shields.io/github/v/release/OwerLopez/sirca-rag-medicinal-plants?label=release)](https://github.com/OwerLopez/sirca-rag-medicinal-plants/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
+
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-CRAG_agent-1C3C3C)
+![FAISS](https://img.shields.io/badge/FAISS-dense-0467DF)
+![BM25](https://img.shields.io/badge/BM25-sparse-555555)
+![FastAPI](https://img.shields.io/badge/FastAPI-service-009688?logo=fastapi&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+
+[Architecture](#architecture) · [Quickstart](#quickstart) · [Results](#headline-results) · [Reproduce](#reproducing-the-experiments) · [Cite](#how-to-cite)
+
+</div>
+
 > Support repository for the paper *"Hybrid Corrective RAG for Grounded Generation on
-> Peruvian Medicinal Plants"* (WAIMLAp 2026 / ACSAR). Contains the pipeline, the
-> corpus tooling, and the full reviewer-response experiment suite with reproducible results.
+> Peruvian Medicinal Plants"*, published in the proceedings of **WAIMLAp 2026** (Lima, Peru ·
+> Springer ACSAR series). Contains the pipeline, the corpus tooling, and the full
+> reviewer-response experiment suite with reproducible results.
 
 SIRCA-RAG (System for Intelligent Retrieval and Corrective Answers) answers questions about
 Peruvian medicinal plants from scientific literature. It couples **dense**
@@ -13,6 +32,81 @@ Fusion, reranks with a cross-encoder, routes low-confidence retrievals through a
 **Corrective-RAG** stage with per-document absolute scoring, and generates under a
 three-step Chain-of-Thought protocol (Extract → Verify → Compose) that forces inline
 DOI/PMID citation.
+
+## At a glance
+
+| | |
+|---|---|
+| **Problem** | Traditional knowledge on Andean medicinal plants is scattered across thousands of papers; generic LLMs answer fluently but invent compounds, doses and citations |
+| **Approach** | Hybrid retrieval (FAISS + BM25, weighted RRF) → cross-encoder reranking → corrective routing (accept / refine / web search) → grounded generation with mandatory DOI/PMID citations |
+| **Corpus** | 100 species from 5 southern Andean regions · 16,486 records from 8 sources · 6,481 documents / 32,569 chunks indexed |
+| **Evaluation** | 50-query bilingual benchmark with reference answers · 27 out-of-distribution probes · 5-way ablation · paired Wilcoxon tests · cross-LLM comparison |
+| **Key numbers** | MRR **0.897** · NDCG@10 **0.887** · BERTScore F1 **0.820** · Fidelity **0.670** |
+| **Reproducibility** | Every figure and table regenerates from `results/*.json`; final index published as release [`v1.0-index`](https://github.com/OwerLopez/sirca-rag-medicinal-plants/releases/tag/v1.0-index) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Q([User question<br/>ES / EN]) --> C[classify]
+    C --> R[retrieve<br/>FAISS e5-base + BM25<br/>weighted RRF<br/>cross-encoder rerank]
+    R --> E{evaluate<br/>per-document<br/>absolute score}
+    E -- "accept ≥ 0.60" --> G[generate<br/>Extract → Verify → Compose<br/>inline DOI / PMID]
+    E -- "refine ≥ 0.30" --> F[refine query] --> R
+    E -- "below 0.30" --> W[web search<br/>fallback] --> G
+    G --> A([Grounded answer<br/>+ citations])
+```
+
+The agent is a [LangGraph](https://github.com/langchain-ai/langgraph) state machine
+(`agent/graph.py`). The router in `agent/crag_evaluator.py` scores each retrieved document on
+an **absolute** scale rather than normalising within the batch, which is what keeps the
+corrective branches reachable on out-of-distribution input (see [§2](#2-the-corrective-branches-work--and-here-is-the-head-to-head-evidence)).
+
+## Quickstart
+
+**Docker** (CPU-only image, models pre-warmed at build time):
+
+```bash
+cp env.example .env              # set DEEPSEEK_API_KEY (or use the ollama / template backends)
+docker compose up --build        # service on port 8000, health check at /api/health
+```
+
+**Local:**
+
+```bash
+pip install -r requirements.txt
+python pipeline.py status        # corpus + vectorstore stats
+python pipeline.py serve         # FastAPI service + web UI at http://localhost:8000
+```
+
+**API:**
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/query` | Ask a question · body `{"query": "...", "backend": "deepseek\|ollama\|template", "language": "auto\|es\|en"}` |
+| `GET` | `/api/species` | Catalogued species |
+| `GET` | `/api/species/{name}` | Indexed literature for one species |
+| `GET` | `/api/health` | Liveness and index status |
+
+```bash
+curl -X POST http://localhost:8000/api/query \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What compounds give Minthostachys mollis its antimicrobial activity?"}'
+```
+
+A guided walkthrough of the full pipeline is in [`SIRCA_RAG_Demo.ipynb`](SIRCA_RAG_Demo.ipynb).
+
+## Tech stack
+
+| Layer | Tools |
+|---|---|
+| Ingestion | PubMed, Europe PMC, Semantic Scholar and SciELO/CrossRef clients · GBIF, WFO, PeruNPDB, COCONUT for taxonomic and phytochemical validation |
+| Retrieval | `intfloat/multilingual-e5-base` (768-d) on FAISS · `rank_bm25` · weighted Reciprocal Rank Fusion · `cross-encoder/ms-marco-MiniLM-L-12-v2` |
+| Agent | LangGraph state machine with corrective routing and web-search fallback |
+| Generation | DeepSeek V4-Flash (default) · Gemma-4-31B (comparison) · Ollama and template backends for offline use |
+| Evaluation | MRR, NDCG@10, Context Recall, BERTScore, hybrid Fidelity, Entity Coverage, LLM-as-judge · paired Wilcoxon and t-tests |
+| Serving | FastAPI · static web UI · multi-stage Docker image with health check |
+
 
 > **Revision note (2026-09).** The numbers below are the reviewer-response re-run on the
 > final index (32,569 chunks, cap removed). The first submission reported a 6,098-chunk
@@ -168,7 +262,7 @@ entirely in English, so a Spanish query retrieves English context and must answe
 
 > **Note on the index.** `data/vectorstore/` holds the *old* first-submission index
 > (6,098 chunks). The index behind every number in the paper (32,569 chunks) is published
-> in the [`v1.0-index`](https://github.com/yughiyami/rag_medicinal_plants/releases/tag/v1.0-index)
+> in the [`v1.0-index`](https://github.com/OwerLopez/sirca-rag-medicinal-plants/releases/tag/v1.0-index)
 > release; download it and pass it with `--store` (see [The retrieval index](#the-retrieval-index)).
 
 ```bash
@@ -201,7 +295,7 @@ python pipeline.py vectorize   # rebuild FAISS + BM25 indexes
 python pipeline.py serve       # FastAPI service at http://localhost:8000
 ```
 
-Live demo: <https://rag.scn.quest>
+The service exposes the REST API described in [Quickstart](#quickstart) and serves the web UI from `web/static/`.
 
 ---
 
@@ -345,10 +439,10 @@ Bugs fixed during the revision are listed under
 records its build parameters); at roughly 100 MB it does not belong in ordinary git history.
 
 The final index is published as release
-[`v1.0-index`](https://github.com/yughiyami/rag_medicinal_plants/releases/tag/v1.0-index):
+[`v1.0-index`](https://github.com/OwerLopez/sirca-rag-medicinal-plants/releases/tag/v1.0-index):
 
 ```bash
-gh release download v1.0-index --repo yughiyami/rag_medicinal_plants
+gh release download v1.0-index --repo OwerLopez/sirca-rag-medicinal-plants
 ```
 
 It ships `index.faiss` (32,569 x 768), `metadata_bibliographic.json` (per-chunk PMID, DOI,

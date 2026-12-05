@@ -11,7 +11,7 @@ authors:
   - given-names: Antonio
     family-names: Arroyo Paz
     affiliation: Universidad Nacional de San Agustín de Arequipa
-repository-code: "https://github.com/yughiyami/rag_medicinal_plants"
+repository-code: "https://github.com/OwerLopez/sirca-rag-medicinal-plants"
 preferred-citation:
   type: conference-paper
   title: "Hybrid Corrective RAG for Grounded Generation on Peruvian Medicinal Plants"
